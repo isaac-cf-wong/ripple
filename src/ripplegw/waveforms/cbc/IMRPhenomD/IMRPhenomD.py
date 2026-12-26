@@ -1,5 +1,5 @@
 # Contains material adapted from LALSuite: LALSimIMRPhenomD.c and LALSimIMRPhenomD_internals.c.
-# Modified for ripple; relevant change date 2026-10-14. See NOTICE.md and LICENSE.
+# Modified for ripple; relevant change date 2026-12-20. See NOTICE.md and LICENSE.
 
 from collections.abc import Mapping
 
@@ -12,6 +12,7 @@ from ripplegw.conversions import Mc_eta_to_ms
 from ripplegw.interfaces import AmplitudePhaseWaveform, DistanceScaledWaveform
 from ripplegw.registry import register
 from ripplegw.typing import FloatLike
+from ripplegw.utils.numerics import safe_sqrt
 from ripplegw.waveforms.cbc.IMRPhenomD.IMRPhenomD_QNMdata import fM_CUT
 from ripplegw.waveforms.cbc.IMRPhenomD.IMRPhenomD_utils import (
     get_coeffs,
@@ -24,14 +25,7 @@ from ripplegw.waveforms.cbc.IMRPhenomD.IMRPhenomD_utils import (
 )
 
 
-def get_inspiral_phase(
-    fM_s: Float[Array, " n_freq"],
-    theta: Float[Array, "4"],
-    coeffs: Float[Array, "19"],
-) -> Float[Array, " n_freq"]:
-    """
-    Calculate the inspiral phase for the IMRPhenomD waveform.
-    """
+def phase_coefficients(theta):
     # First lets calculate some of the vairables that will be used below
     # Mass variables
     m1, m2, chi1, chi2 = theta
@@ -144,6 +138,20 @@ def get_inspiral_phase(
         )
     ) * chi2
 
+    return eta, phi0, phi1, phi2, phi3, phi4, phi5_log, phi5, phi6_log, phi6, phi7
+
+
+def get_inspiral_phase(
+    fM_s: Float[Array, " n_freq"],
+    theta: Float[Array, "4"],
+    coeffs: Float[Array, "19"],
+) -> Float[Array, " n_freq"]:
+    """
+    Calculate the inspiral phase for the IMRPhenomD waveform.
+    """
+    eta, phi0, phi1, phi2, phi3, phi4, phi5_log, phi5, phi6_log, phi6, phi7 = (
+        phase_coefficients(theta)
+    )
     # Add frequency dependence here
     v = (PI * fM_s) ** (1.0 / 3.0)
 
@@ -227,13 +235,7 @@ def get_Amp0(fM_s: Float[Array, " n_freq"], eta: FloatLike) -> Float[Array, " n_
     return Amp0
 
 
-def get_inspiral_Amp(
-    fM_s: Float[Array, " n_freq"],
-    theta: Float[Array, "4"],
-    coeffs: Float[Array, "19"],
-) -> Float[Array, " n_freq"]:
-    # Below is taken from https://git.ligo.org/lscsoft/lalsuite/-/blob/master/lalsimulation/lib/LALSimIMRPhenomD_internals.c
-    # Lines 302 --> 351
+def amp_coefficients(theta, coeffs):
     m1, m2, chi1, chi2 = theta
     m1_s = m1 * MTSUN
     m2_s = m2 * MTSUN
@@ -242,7 +244,7 @@ def get_inspiral_Amp(
     eta2 = eta * eta
     eta3 = eta * eta2
 
-    Seta = jnp.sqrt(jnp.abs(1.0 - 4.0 * eta))
+    Seta = safe_sqrt(1.0 - 4.0 * eta)
     SetaPlus1 = 1.0 + Seta
 
     # Spin variables
@@ -337,6 +339,17 @@ def get_inspiral_Amp(
     A8 = coeffs[1]
     A9 = coeffs[2]
 
+    return A0, A2, A3, A4, A5, A6, A7, A8, A9
+
+
+def get_inspiral_Amp(
+    fM_s: Float[Array, " n_freq"],
+    theta: Float[Array, "4"],
+    coeffs: Float[Array, "19"],
+) -> Float[Array, " n_freq"]:
+    # Below is taken from https://git.ligo.org/lscsoft/lalsuite/-/blob/master/lalsimulation/lib/LALSimIMRPhenomD_internals.c
+    # Lines 302 --> 351
+    A0, A2, A3, A4, A5, A6, A7, A8, A9 = amp_coefficients(theta, coeffs)
     Amp_Ins = (
         A0
         # A1 is missed since its zero
@@ -354,15 +367,7 @@ def get_inspiral_Amp(
     return Amp_Ins
 
 
-def get_IIa_Amp(
-    fM_s: Float[Array, " n_freq"],
-    theta: Float[Array, "4"],
-    coeffs: Float[Array, "19"],
-    f1: FloatLike,
-    f3: FloatLike,
-    f_RD: FloatLike,
-    f_damp: FloatLike,
-) -> Float[Array, " n_freq"]:
+def intermediate_coefficients(theta, coeffs, f1, f3, f_RD, f_damp):
     m1, m2, _, _ = theta
     m1_s = m1 * MTSUN
     m2_s = m2 * MTSUN
@@ -383,6 +388,21 @@ def get_IIa_Amp(
     delta3 = get_delta3(f1 * M_s, f2 * M_s, f3 * M_s, v1, coeffs[3], v3, d1, d3)
     delta4 = get_delta4(f1 * M_s, f2 * M_s, f3 * M_s, v1, coeffs[3], v3, d1, d3)
 
+    return delta0, delta1, delta2, delta3, delta4
+
+
+def get_IIa_Amp(
+    fM_s: Float[Array, " n_freq"],
+    theta: Float[Array, "4"],
+    coeffs: Float[Array, "19"],
+    f1: FloatLike,
+    f3: FloatLike,
+    f_RD: FloatLike,
+    f_damp: FloatLike,
+) -> Float[Array, " n_freq"]:
+    delta0, delta1, delta2, delta3, delta4 = intermediate_coefficients(
+        theta, coeffs, f1, f3, f_RD, f_damp
+    )
     Amp_IIa = (
         delta0
         + delta1 * fM_s
@@ -421,6 +441,48 @@ def get_IIb_Amp(
     return Amp_IIb
 
 
+def phase_offsets(inspiral, theta, coeffs, transition_freqs, M_s, Rholm=1.0, Taulm=1.0):
+    """Match phase and its first derivative at both joins."""
+    f1, f2, _, _, f_RD, f_damp = transition_freqs
+    # Next lets construct the phase of the late inspiral (region IIa)
+    # beta0 is found by matching the phase between the region I and IIa
+    # C(1) continuity must be preserved. We therefore need to solve for an additional
+    # contribution to beta1
+    # Note that derivatives seem to be d/d(fM_s), not d/df
+
+    # Here I've now defined
+    # phi_IIa(f1*M_s) + beta0 + beta1_correction*(f1*M_s) = phi_Ins(f1*M_s)
+    # ==> phi_IIa'(f1*M_s) + beta1_correction = phi_Ins'(f1*M_s)
+    # ==> beta1_correction = phi_Ins'(f1*M_s) - phi_IIa'(f1*M_s)
+    # ==> beta0 = phi_Ins(f1*M_s) - phi_IIa(f1*M_s) - beta1_correction*(f1*M_s)
+    phi_Ins_f1, dphi_Ins_f1 = jax.value_and_grad(inspiral)(f1 * M_s)
+    phi_IIa_f1, dphi_IIa_f1 = jax.value_and_grad(get_IIa_raw_phase)(
+        f1 * M_s, theta, coeffs
+    )
+
+    beta1_correction = dphi_Ins_f1 - dphi_IIa_f1
+    beta0 = phi_Ins_f1 - beta1_correction * (f1 * M_s) - phi_IIa_f1
+
+    phi_IIa_func = lambda fM_s: (
+        get_IIa_raw_phase(fM_s, theta, coeffs) + beta1_correction * fM_s
+    )
+
+    # And finally, we do the same thing to get the phase of the merger-ringdown (region IIb)
+    # phi_IIb(f2*M_s) + a0 + a1_correction*(f2*M_s) = phi_IIa(f2*M_s)
+    # ==> phi_IIb'(f2*M_s) + a1_correction = phi_IIa'(f2*M_s)
+    # ==> a1_correction = phi_IIa'(f2*M_s) - phi_IIb'(f2*M_s)
+    # ==> a0 = phi_IIa(f2*M_s) - phi_IIb(f2*M_s) - beta1_correction*(f2*M_s)
+    phi_IIa_f2, dphi_IIa_f2 = jax.value_and_grad(phi_IIa_func)(f2 * M_s)
+    phi_IIb_f2, dphi_IIb_f2 = jax.value_and_grad(get_IIb_raw_phase)(
+        f2 * M_s, theta, coeffs, f_RD, f_damp, Rholm, Taulm
+    )
+
+    a1_correction = dphi_IIa_f2 - dphi_IIb_f2
+    a0 = phi_IIa_f2 + beta0 - a1_correction * (f2 * M_s) - phi_IIb_f2
+
+    return beta0, beta1_correction, a0, a1_correction
+
+
 def Phase(
     f: Float[Array, " n_freq"] | float,
     theta: Float[Array, "4"],
@@ -451,45 +513,18 @@ def Phase(
 
     phi_Ins = get_inspiral_phase(f * M_s, theta, coeffs)
 
-    # Next lets construct the phase of the late inspiral (region IIa)
-    # beta0 is found by matching the phase between the region I and IIa
-    # C(1) continuity must be preserved. We therefore need to solve for an additional
-    # contribution to beta1
-    # Note that derivatives seem to be d/d(fM_s), not d/df
-
-    # Here I've now defined
-    # phi_IIa(f1*M_s) + beta0 + beta1_correction*(f1*M_s) = phi_Ins(f1*M_s)
-    # ==> phi_IIa'(f1*M_s) + beta1_correction = phi_Ins'(f1*M_s)
-    # ==> beta1_correction = phi_Ins'(f1*M_s) - phi_IIa'(f1*M_s)
-    # ==> beta0 = phi_Ins(f1*M_s) - phi_IIa(f1*M_s) - beta1_correction*(f1*M_s)
-    phi_Ins_f1, dphi_Ins_f1 = jax.value_and_grad(get_inspiral_phase)(
-        f1 * M_s, theta, coeffs
+    beta0, beta1_correction, a0, a1_correction = phase_offsets(
+        lambda x: get_inspiral_phase(x, theta, coeffs),
+        theta,
+        coeffs,
+        transition_freqs,
+        M_s,
+        Rholm,
+        Taulm,
     )
-    phi_IIa_f1, dphi_IIa_f1 = jax.value_and_grad(get_IIa_raw_phase)(
-        f1 * M_s, theta, coeffs
+    phi_IIa = (
+        get_IIa_raw_phase(f * M_s, theta, coeffs) + beta1_correction * (f * M_s) + beta0
     )
-
-    beta1_correction = dphi_Ins_f1 - dphi_IIa_f1
-    beta0 = phi_Ins_f1 - beta1_correction * (f1 * M_s) - phi_IIa_f1
-
-    phi_IIa_func = lambda fM_s: (
-        get_IIa_raw_phase(fM_s, theta, coeffs) + beta1_correction * fM_s
-    )
-    phi_IIa = phi_IIa_func(f * M_s) + beta0
-
-    # And finally, we do the same thing to get the phase of the merger-ringdown (region IIb)
-    # phi_IIb(f2*M_s) + a0 + a1_correction*(f2*M_s) = phi_IIa(f2*M_s)
-    # ==> phi_IIb'(f2*M_s) + a1_correction = phi_IIa'(f2*M_s)
-    # ==> a1_correction = phi_IIa'(f2*M_s) - phi_IIb'(f2*M_s)
-    # ==> a0 = phi_IIa(f2*M_s) - phi_IIb(f2*M_s) - beta1_correction*(f2*M_s)
-    phi_IIa_f2, dphi_IIa_f2 = jax.value_and_grad(phi_IIa_func)(f2 * M_s)
-    phi_IIb_f2, dphi_IIb_f2 = jax.value_and_grad(get_IIb_raw_phase)(
-        f2 * M_s, theta, coeffs, f_RD, f_damp, Rholm, Taulm
-    )
-
-    a1_correction = dphi_IIa_f2 - dphi_IIb_f2
-    a0 = phi_IIa_f2 + beta0 - a1_correction * (f2 * M_s) - phi_IIb_f2
-
     phi_IIb = (
         get_IIb_raw_phase(f * M_s, theta, coeffs, f_RD, f_damp, Rholm, Taulm)
         + a0
@@ -513,6 +548,8 @@ def IMRPhenDAmplitude(
     transition_frequencies: tuple[
         FloatLike, FloatLike, FloatLike, FloatLike, FloatLike, FloatLike
     ],
+    *,
+    delta_f: FloatLike | None = None,
 ) -> Float[Array, " n_freq"]:
     """
     Useful function for IMRPhenomHM. Computes the Amp variable of Amp() (defined below)
@@ -543,7 +580,11 @@ def IMRPhenDAmplitude(
     # Using floor(x/df)*df avoids array ops (argmin/searchsorted) while matching LAL's
     # grid-snapped cutoff exactly.  When fM_CUT/M_s > f[-1] the large value naturally
     # leaves heaviside = 1 for every in-band frequency, so no lax.cond is needed.
-    fcut_true = jnp.floor(fM_CUT / M_s / (f[1] - f[0])) * (f[1] - f[0])
+    # A single frequency has no spacing, so without delta_f it is cut at fM_CUT/M_s.
+    df = f[1] - f[0] if delta_f is None and f.shape[0] > 1 else delta_f
+    fcut_true = fM_CUT / M_s
+    if df is not None:
+        fcut_true = jnp.floor(fcut_true / df) * df
     Amp = (
         Amp_Ins * jnp.heaviside(f3 - f, 0.5)
         + jnp.heaviside(f - f3, 0.5) * Amp_IIa * jnp.heaviside(f4 - f, 0.5)
@@ -598,6 +639,8 @@ def Amp(
         FloatLike, FloatLike, FloatLike, FloatLike, FloatLike, FloatLike
     ],
     D: FloatLike = 1,
+    *,
+    delta_f: FloatLike | None = None,
 ) -> Float[Array, " n_freq"]:
     """
     Computes the amplitude of the PhenomD frequency domain waveform following 1508.07253.
@@ -615,7 +658,7 @@ def Amp(
     M_s = m1_s + m2_s
     eta = m1_s * m2_s / (M_s**2.0)
 
-    Amp = IMRPhenDAmplitude(f, theta, coeffs, transition_frequencies)
+    Amp = IMRPhenDAmplitude(f, theta, coeffs, transition_frequencies, delta_f=delta_f)
 
     # Prefactor
     Amp0 = get_Amp0(f * M_s, eta) * (
@@ -627,7 +670,7 @@ def Amp(
     return Amp0 * Amp * (M_s**2.0) / dist_s
 
 
-def _amplitude_of(
+def amplitude_of(
     f: Float[Array, " n_freq"],
     theta_intrinsic: Float[Array, "4"],
     theta_extrinsic: Float[Array, "3"],
@@ -638,7 +681,7 @@ def _amplitude_of(
     return Amp(f, theta_intrinsic, coeffs, transition_freqs, D=theta_extrinsic[0])
 
 
-def _phase_of(
+def phase_of(
     f: Float[Array, " n_freq"],
     theta_intrinsic: Float[Array, "4"],
     theta_extrinsic: Float[Array, "3"],
@@ -659,7 +702,9 @@ def _phase_of(
     Psi -= t0 * ((f * M_s) - Mf_ref) + Psi_ref
     ext_phase_contrib = 2.0 * PI * f * theta_extrinsic[1] - 2 * theta_extrinsic[2]
     Psi += ext_phase_contrib
-    fcut_true = jnp.floor(fM_CUT / M_s / (f[1] - f[0])) * (f[1] - f[0])
+    fcut_true = fM_CUT / M_s
+    if f.shape[0] > 1:
+        fcut_true = jnp.floor(fcut_true / (f[1] - f[0])) * (f[1] - f[0])
     Psi = Psi * jnp.heaviside(fcut_true - f, 0.0) + 2.0 * PI * jnp.heaviside(
         f - fcut_true, 1.0
     )
@@ -673,8 +718,8 @@ def _gen_IMRPhenomD(
     coeffs: Float[Array, "19"],
     f_ref: float,
 ) -> Complex[Array, " n_freq"]:
-    A = _amplitude_of(f, theta_intrinsic, theta_extrinsic, coeffs)
-    phi = _phase_of(f, theta_intrinsic, theta_extrinsic, coeffs, f_ref)
+    A = amplitude_of(f, theta_intrinsic, theta_extrinsic, coeffs)
+    phi = phase_of(f, theta_intrinsic, theta_extrinsic, coeffs, f_ref)
     h0 = A * jnp.exp(1j * phi)
     return h0
 
@@ -786,10 +831,10 @@ class IMRPhenomD(AmplitudePhaseWaveform, DistanceScaledWaveform):
     def amplitude(
         self, frequency: Float[Array, " n_freq"], params: Mapping[str, FloatLike]
     ) -> Float[Array, " n_freq"]:
-        """Amplitude of ``h0``. Requires a grid with at least 2 uniformly spaced points."""
+        """Amplitude of ``h0``. Requires a uniformly spaced grid."""
         theta_intrinsic, theta_extrinsic = _split_params(params)
         coeffs = get_coeffs(theta_intrinsic)
-        return _amplitude_of(frequency, theta_intrinsic, theta_extrinsic, coeffs)
+        return amplitude_of(frequency, theta_intrinsic, theta_extrinsic, coeffs)
 
     def phase(
         self, frequency: Float[Array, " n_freq"], params: Mapping[str, FloatLike]
@@ -797,9 +842,7 @@ class IMRPhenomD(AmplitudePhaseWaveform, DistanceScaledWaveform):
         """Phase of ``h0``. Forced to ``2*pi`` above the model's high-frequency cutoff."""
         theta_intrinsic, theta_extrinsic = _split_params(params)
         coeffs = get_coeffs(theta_intrinsic)
-        return _phase_of(
-            frequency, theta_intrinsic, theta_extrinsic, coeffs, self.f_ref
-        )
+        return phase_of(frequency, theta_intrinsic, theta_extrinsic, coeffs, self.f_ref)
 
     def __call__(
         self, frequency: Float[Array, " n_freq"], params: Mapping[str, FloatLike]
