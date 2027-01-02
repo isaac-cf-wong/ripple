@@ -10,11 +10,14 @@ from jaxtyping import Array, Float
 from ripplegw.constants import MTSUN, PI
 from ripplegw.typing import FloatLike
 from ripplegw.utils.numerics import safe_sqrt
+from ripplegw.utils.tracing import trace_once
 
 # Dimensionless cutoff frequency for PhenomXAS
 fM_CUT = 0.3
 
 
+# A waveform calls these functions many times.
+@trace_once
 def get_cutoff_fMs(
     m1: FloatLike,
     m2: FloatLike,
@@ -382,6 +385,7 @@ def calc_phaseatpeak(
     return lina, linb, psi4tostrain
 
 
+@trace_once
 def nospin_CV(NoSpin_coeffs: Float[Array, " n_coeffs"], eta: FloatLike) -> FloatLike:
     eta2 = eta * eta
     eta3 = eta2 * eta
@@ -402,6 +406,7 @@ def nospin_CV(NoSpin_coeffs: Float[Array, " n_coeffs"], eta: FloatLike) -> Float
     )
 
 
+@trace_once
 def Eqspin_CV(
     EqSpin_coeffs: Float[Array, " n_coeffs"], eta: FloatLike, S: FloatLike
 ) -> FloatLike:
@@ -459,6 +464,7 @@ def Eqspin_CV(
     return numerator / denominator
 
 
+@trace_once
 def Uneqspin_CV(
     EqSpin_coeffs: Float[Array, " n_coeffs"],
     eta: FloatLike,

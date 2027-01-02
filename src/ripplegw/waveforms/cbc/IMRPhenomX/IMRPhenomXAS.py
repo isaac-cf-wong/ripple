@@ -14,6 +14,7 @@ from ripplegw.interfaces import AmplitudePhaseWaveform, DistanceScaledWaveform
 from ripplegw.registry import register
 from ripplegw.typing import FloatLike
 from ripplegw.utils.numerics import safe_sqrt
+from ripplegw.utils.tracing import trace_once
 from ripplegw.waveforms.cbc.IMRPhenomX import IMRPhenomX_utils
 
 eqspin_indx = 10
@@ -23,6 +24,8 @@ amp_eqspin_indx = 8
 amp_uneqspin_indx = 36
 
 
+# A waveform calls these functions many times.
+@trace_once
 def get_inspiral_phase(
     fM_s: Float[Array, " n_freq"] | FloatLike,
     theta: Float[Array, "4"],
@@ -352,6 +355,7 @@ def get_inspiral_phase(
     return phi_Ins * phiN / f53
 
 
+@trace_once
 def get_intermediate_raw_phase(
     fM_s: Float[Array, " n_freq"] | FloatLike,
     theta: Float[Array, "4"],
@@ -571,6 +575,7 @@ def get_intermediate_raw_phase(
     )
 
 
+@trace_once
 def get_mergerringdown_raw_phase(
     fM_s: Float[Array, " n_freq"] | FloatLike,
     theta: Float[Array, "4"],
@@ -748,6 +753,7 @@ def get_mergerringdown_raw_phase(
     return phiRD, (cL, CV_phase_RD0)
 
 
+@trace_once
 def Phase(
     f: Float[Array, " n_freq"] | float,
     theta: Float[Array, "4"],
