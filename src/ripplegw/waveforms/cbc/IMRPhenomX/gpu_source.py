@@ -88,12 +88,20 @@ def cost(line):
     )
 
 
+def _find(pattern: str, text: str) -> re.Match[str]:
+    """Return the first match, which the generated code always has."""
+    found = re.search(pattern, text)
+    if found is None:
+        raise ValueError(f"The generated code has no part like {pattern!r}")
+    return found
+
+
 def pieces(code):
     """Return the structures as tuples of name, constants, statements of the setup and the code of the step."""
     found = []
     for part in re.split(r"(?=struct \w+ \{)", code)[1:]:
-        name = re.match(r"struct (\w+)", part)[1]
-        constants = re.search(r"static constexpr .*;", part)[0]
+        name = _find(r"^struct (\w+)", part)[1]
+        constants = _find(r"static constexpr .*;", part)[0]
         begin, middle = (
             part.index("static void setup("),
             part.index("static void step("),
@@ -118,21 +126,23 @@ def statements(lines):
         text = line.strip()
         first = re.match(r"(?:const )?(V|M) (v\d+)", text)
         if text.startswith("V sin_"):
-            argument = re.match(r"V sin_(v\d+)", text)[1]
+            argument = _find(r"^V sin_(v\d+)", text)[1]
             made["turn " + argument] = len(out)
             out.append({"text": [text], "defines": {}, "needs": {argument}})
             continue
         turn = re.match(r"const V (v\d+) = (?:sin|cos)_(v\d+);$", text)
         taken = re.match(r"const V (v\d+) = (v\d+)\[\d+\];$", text)
-        if turn or taken:
-            at = made["turn " + turn[2]] if turn else made[taken[2]]
+        part = turn or taken
+        if part:
+            at = made["turn " + part[2] if turn else part[2]]
             out[at]["text"].append(text)
-            out[at]["defines"][(turn or taken)[1]] = "V"
+            out[at]["defines"][part[1]] = "V"
             continue
         needs = set(NAME.findall(text))
         if text.startswith("V "):
-            made[first[2]] = len(out)
-            out.append({"text": [text], "defines": {}, "needs": needs - {first[2]}})
+            name = _find(r"^V (v\d+)", text)[1]
+            made[name] = len(out)
+            out.append({"text": [text], "defines": {}, "needs": needs - {name}})
         elif first:
             out.append(
                 {
@@ -207,7 +217,7 @@ def source(code, workers=16, budget=400):
     for number, (_, constants, body, _) in enumerate(found):
         for line in body:
             lines.append(_shifted(line, number * 1000000, offset))
-        offset += int(re.search(r"size = (\d+)", constants)[1])
+        offset += int(_find(r"size = (\d+)", constants)[1])
     lines = tidy("static void\n" + "\n".join(lines)).splitlines()[1:]
     nodes = statements(lines)
     # The parameters are read wherever they are needed.
